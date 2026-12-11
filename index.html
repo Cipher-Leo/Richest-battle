@@ -1,0 +1,145 @@
+
+<!doctype html>
+<!--
+SETUP 1: run this once in Supabase > SQL Editor
+
+create table public.rich_votes (
+  user_id uuid primary key default auth.uid() references auth.users(id) on delete cascade,
+  pick text not null check (pick in ('musk','bezos','page','zuck'))
+);
+alter table public.rich_votes enable row level security;
+revoke all on public.rich_votes from anon, authenticated;
+grant select, insert (pick) on public.rich_votes to authenticated;
+create policy "vote once" on public.rich_votes for insert to authenticated
+  with check (user_id = auth.uid() and coalesce((auth.jwt()->>'is_anonymous')::boolean,false) = false);
+create policy "see own" on public.rich_votes for select to authenticated using (user_id = auth.uid());
+create function public.rich_results() returns table(pick text, total bigint)
+language sql security definer set search_path = public
+as $$ select r.pick, count(*) from public.rich_votes r group by r.pick $$;
+grant execute on function public.rich_results() to anon, authenticated;
+
+SETUP 2: paste your Project URL and anon/publishable key near the bottom.
+SETUP 3: add your site link in Supabase > Authentication > URL Configuration.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The Most Successful Richest Man in the World</title>
+<style>
+:root{--black:#0B0B0D;--card:#17161A;--gold:#E8B923;--light:#FFE8A3;--text:#F7F3E8;--grey:#B5AF9F}
+*{box-sizing:border-box;margin:0}html{scroll-behavior:smooth}
+body{background:var(--black);color:var(--text);font:16px/1.6 system-ui,sans-serif}
+h1,h2,h3{font-family:Georgia,serif;line-height:1.2;color:var(--gold)}
+header{text-align:center;padding:90px 20px;background:radial-gradient(circle at 50% 0,#E8B92355,transparent 65%)}
+h1{font-size:clamp(2.2rem,8vw,4.5rem);background:linear-gradient(90deg,var(--gold),var(--light),var(--gold));-webkit-background-clip:text;background-clip:text;color:transparent}
+h2{text-align:center;font-size:2rem;margin-bottom:24px}
+section{max-width:1100px;margin:auto;padding:50px 20px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:18px}
+.card{background:var(--card);border:1px solid #E8B92366;border-radius:16px;padding:20px;display:flex;flex-direction:column;gap:12px}
+.worth{font-size:1.7rem;font-weight:800;color:var(--light)}ul{padding-left:18px;color:var(--grey);flex:1}
+button,.btn{background:linear-gradient(135deg,var(--light),var(--gold));color:var(--black);border:0;border-radius:99px;padding:12px 24px;font:700 1rem system-ui;text-decoration:none;cursor:pointer}
+button:disabled{opacity:.4}
+.box{background:var(--card);border-radius:16px;padding:22px;margin:0 auto 24px;max-width:600px;text-align:center}
+input{width:100%;padding:12px;border-radius:99px;border:1px solid var(--gold);background:var(--black);color:var(--text);font:inherit;margin:12px 0}
+.bar{height:10px;background:#000;border-radius:9px;margin:4px 0 14px;overflow:hidden}.bar i{display:block;height:100%;background:var(--gold)}
+small,footer{color:var(--grey)}footer{text-align:center;padding:30px}
+</style>
+</head>
+<body>
+<header>
+<h1>The Most Successful Richest Man in the World</h1>
+<p style="margin:18px 0 28px">Four builders. Four empires. You decide who wears the crown.</p>
+<a class="btn" href="#vote">CAST YOUR VOTE</a>
+</header>
+<section>
+<h2>Meet the contenders</h2>
+<div class="grid" id="cards"></div>
+<p><small>Net worth: Forbes estimates, 8 December 2026. Figures change daily.</small></p>
+</section>
+<section id="vote">
+<h2>Cast your vote</h2>
+<form class="box" id="login">
+<p>Verify your email to vote. One email, one vote.</p>
+<input id="email" type="email" required placeholder="you@example.com">
+<button>Send my voting link</button>
+</form>
+<p id="msg" style="text-align:center;margin-bottom:18px;color:var(--light)"></p>
+<div class="box"><h3>Live results</h3><div id="results">No results yet.</div></div>
+</section>
+<footer>Independent fan poll. Not affiliated with anyone featured.</footer>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script>
+const SUPABASE_URL = "";
+const SUPABASE_KEY = "";
+
+const P = [
+ {id:"musk",name:"Elon Musk",worth:"$822.6B",line:"The man betting on Mars.",wins:["Founded SpaceX and made reusable rockets routine","Leads Tesla, which pushed electric cars mainstream","Built Starlink satellite internet","Took SpaceX public in 2026"]},
+ {id:"bezos",name:"Jeff Bezos",worth:"$374.3B",line:"From online books to everything.",wins:["Founded Amazon in 1994","Built AWS, a backbone of the internet","Founded space company Blue Origin","Bought The Washington Post"]},
+ {id:"page",name:"Larry Page",worth:"$238.1B",line:"He organised the world’s information.",wins:["Co-founded Google in 1998","Co-created the PageRank search system","Oversaw Google’s growth into Android","First CEO of Alphabet"]},
+ {id:"zuck",name:"Mark Zuckerberg",worth:"$223.4B",line:"He connected billions.",wins:["Launched Facebook from his dorm in 2004","Acquired Instagram and WhatsApp","Leads Meta’s push into AI and virtual reality","Co-founded the Chan Zuckerberg Initiative"]}
+];
+
+const $ = id => document.getElementById(id);
+$("cards").innerHTML = P.map(p => `<article class="card"><h3>${p.name}</h3><div class="worth">${p.worth}</div><p><b>${p.line}</b></p><ul>${p.wins.map(w => `<li>${w}</li>`).join("")}</ul><button data-v="${p.id}">Vote ${p.name}</button></article>`).join("");
+
+const db = SUPABASE_URL ? supabase.createClient(SUPABASE_URL, SUPABASE_KEY) : null;
+let user = null, voted = null;
+const say = t => $("msg").textContent = t;
+const lock = () => document.querySelectorAll("[data-v]").forEach(b => b.disabled = !!voted);
+
+async function results() {
+  const { data, error } = await db.rpc("rich_results");
+  if (error) return $("results").textContent = "Results could not load.";
+  const all = data.reduce((s, r) => s + Number(r.total), 0);
+  $("results").innerHTML = P.map(p => {
+    const n = Number(data.find(r => r.pick === p.id)?.total || 0);
+    const pct = all ? Math.round(n * 100 / all) : 0;
+    return `<p>${p.name}: ${n} (${pct}%)</p><div class="bar"><i style="width:${pct}%"></i></div>`;
+  }).join("");
+}
+
+async function start() {
+  if (!db) return say("Voting is not connected yet.");
+  user = (await db.auth.getSession()).data.session?.user || null;
+  if (user) {
+    $("login").hidden = true;
+    voted = (await db.from("rich_votes").select("pick").maybeSingle()).data?.pick;
+    say(voted ? "Your vote is in. Thank you!" : "Email verified. Pick your man.");
+    lock();
+  }
+  results();
+  setInterval(results, 10000);
+}
+
+$("login").onsubmit = async e => {
+  e.preventDefault();
+  if (!db) return say("Voting is not connected yet.");
+  const { error } = await db.auth.signInWithOtp({
+    email: $("email").value,
+    options: { emailRedirectTo: location.origin + location.pathname }
+  });
+  say(error ? error.message : "Check your email and tap the link.");
+};
+
+document.addEventListener("click", async e => {
+  const id = e.target.dataset?.v;
+  if (!id) return;
+  if (!user) {
+    $("vote").scrollIntoView();
+    return say(db ? "Verify your email first." : "Voting is not connected yet.");
+  }
+  if (!confirm("Lock in this vote? You can’t change it.")) return;
+  const { error } = await db.from("rich_votes").insert({ pick: id });
+  $("vote").scrollIntoView();
+  if (error) return say("Vote not saved. You may have voted already.");
+  voted = id;
+  lock();
+  say("Your vote is recorded!");
+  results();
+});
+start();
+</script>
+</body>
+</html> 
